@@ -30,7 +30,7 @@
                         </div>
                     </div>
 
-                    <button type="submit" class="sign-in-button" :disabled="isLoading">
+                    <button type="submit" class="sign-in-button" :disabled="isSignInDisabled">
                         {{ isLoading ? 'Signing in...' : 'Sign in' }}
                     </button>
 
@@ -64,7 +64,41 @@ const password = ref(''); //admin123
 const showPassword = ref(false)
 const isLoading = ref(false)
 const errorMessage = ref('')
+const loginRetryCountdown = ref(0)
+let loginRetryCountdownInterval: ReturnType<typeof setInterval> | null = null
 const userInfoStore = useUserInfoStore()
+
+const isSignInDisabled = computed(() => {
+    return isLoading.value || loginRetryCountdown.value > 0
+})
+
+const formatCountdown = (seconds: number): string => {
+    const minutes = Math.floor(seconds / 60)
+    const remainingSeconds = seconds % 60
+    return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`
+}
+
+const startLoginRetryCountdown = (seconds: number) => {
+    if (loginRetryCountdownInterval) {
+        clearInterval(loginRetryCountdownInterval)
+    }
+    loginRetryCountdown.value = seconds
+
+    loginRetryCountdownInterval = setInterval(() => {
+        loginRetryCountdown.value -= 1
+
+        // Update error message with current countdown
+        if (loginRetryCountdown.value > 0) {
+            errorMessage.value = `Too many login attempts. Please try again in ${formatCountdown(loginRetryCountdown.value)}.`
+        }
+
+        if (loginRetryCountdown.value <= 0 && loginRetryCountdownInterval) {
+            clearInterval(loginRetryCountdownInterval)
+            loginRetryCountdownInterval = null
+            errorMessage.value = ''
+        }
+    }, 1000)
+}
 
 const handleLogin = async () => {
     try {
@@ -75,6 +109,7 @@ const handleLogin = async () => {
             success: boolean
             message: string
             requires_2fa?: boolean
+            retry_after?: number
         }>('/auth/login', {
             email: email.value,
             password: password.value
@@ -90,11 +125,26 @@ const handleLogin = async () => {
         }
     } catch (error: any) {
         console.error('Login error:', error)
-        errorMessage.value = error?.data?.message || 'An error occurred during login. Please try again.'
+        const message = error?.data?.message || 'An error occurred during login. Please try again.'
+        const retryAfter = error?.data?.retry_after
+
+        // Check if rate-limited
+        if (retryAfter && typeof retryAfter === 'number') {
+            startLoginRetryCountdown(retryAfter)
+            errorMessage.value = `${message} Please try again in ${formatCountdown(retryAfter)}.`
+        } else {
+            errorMessage.value = message
+        }
     } finally {
         isLoading.value = false
     }
 }
+
+onBeforeUnmount(() => {
+    if (loginRetryCountdownInterval) {
+        clearInterval(loginRetryCountdownInterval)
+    }
+})
 </script>
 
 <style scoped>
@@ -207,8 +257,13 @@ const handleLogin = async () => {
     margin-bottom: 1rem;
 }
 
-.sign-in-button:hover {
+.sign-in-button:hover:not(:disabled) {
     background: #2e8bc7;
+}
+
+.sign-in-button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
 }
 
 .forgot-password {
